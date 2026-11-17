@@ -5,6 +5,7 @@
 // validation queue are all enforced here, never in the browser.
 
 import { doorRoute } from "./doors/index.js";
+import { WorkerEntrypoint } from "cloudflare:workers";
 
 const BEAT_MS = 75_000;          // a line is dropped this long after its last heartbeat
 const TICKET_MS = 10 * 60_000;   // download links last 10 minutes
@@ -100,6 +101,30 @@ function storage(env) {
 async function diskUsed(env) {
   const r = await env.DB.prepare("SELECT COALESCE(SUM(size),0) b FROM files WHERE content IS NULL AND ext_url IS NULL").first();
   return r.b;
+}
+
+// Notes from megazine.org/contact/, the way to write to the editors without an account here. That page's own Worker
+// (megazine-inbox, in the megazine repo) runs its captcha and then hands the note to this entrypoint through a service
+// binding. A named entrypoint has no public address, so nothing on the open internet can call it. Each note becomes
+// board e-mail to every SysOp, because it carries the sender's own e-mail address and is nobody else's to read.
+export class Outside extends WorkerEntrypoint {
+  hello() { return "MEGAzine BBS"; }
+  async note(n) {
+    const env = this.env;
+    const name = clean(n && n.name, 40) || "No name", email = clean(n && n.email, 160), text = clean(n && n.message, 3000, { lines: true });
+    const aim = { gun: "finger gun", head: "head" }[n && n.aim] || "unknown aim";
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || text.length < 5) return { ok: false, why: "empty" };
+    const sysops = (await env.DB.prepare("SELECT id FROM users WHERE level >= 255 AND banned = 0").all()).results;
+    if (!sysops.length) return { ok: false, why: "no sysop" };
+    const subj = clean("megaZINE note: " + name, 40), t = now();
+    const body = "From:  " + name + "\nReply: " + email + "\nVia:   megazine.org/contact (" + aim + ")\n\n" + text;
+    await env.DB.batch(sysops.map(u => env.DB.prepare(
+      "INSERT INTO mail (to_id, from_id, from_handle, subj, body, at) VALUES (?, NULL, 'megaZINE.org', ?, ?, ?)").bind(u.id, subj, body, t)));
+    this.ctx.waitUntil((async () => {
+      if (await notifyOn(env)) await notifySend(env, "megaZINE note", name + " wrote in from megazine.org:\n" + text.slice(0, 300) + (text.length > 300 ? "..." : "") + "\nIt's in your board e-mail.");
+    })().catch(e => console.error(e)));
+    return { ok: true, to: sysops.length };
+  }
 }
 
 export default {

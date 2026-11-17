@@ -18,6 +18,7 @@ past its door.
 **Main board**
 - Message bases: General Chat, Tech & Modems, For Sale / Wanted, Games & Doors, SysOp Feedback, megaZINE Submissions
 - **megaZINE Submissions** is how outsiders get work into [megaZINE](https://megazine.org/): once the SysOp validates their account, they post one message per piece using the template in the base's first post. Each new submission notifies the SysOp right away (Slack/Telegram).
+- **Notes from megazine.org.** The zine's contact page (`megazine.org/contact/`, in the megazine repo) is the way to write in without an account here. After its captcha, that page's Worker (`megazine-inbox`) hands the note to this Worker's `Outside` entrypoint over a service binding; it has no public address. Each note becomes board e-mail from `megaZINE.org` to every SysOp, with the sender's name, reply address and message, and pings Slack/Telegram.
 - File areas: Utilities, Games, Text Files, ANSI & Graphics, Music, Miscellaneous
 - Private e-mail between users, a one-liner wall, last callers, who's online, user list
 - **Q-Slodem 4.51**, the board's own QModem-style terminal program: a blue startup screen with an
