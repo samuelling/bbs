@@ -175,7 +175,7 @@ The first account ever created becomes the SysOp. The default secret entry
 (`FLUSH` / `BACKFLOW`) is visible in this public repo, so change it from the SysOp
 console under *Secret entry*.
 
-To make the GitHub Pages copy (`samuelling.github.io/BBS`) talk to the board,
+To make the GitHub Pages copy (`linglab.org/bbs`) talk to the board,
 put the Worker's address in `bbs.config.json` as `api_base` and run `python3 build.py`.
 
 ## File storage
