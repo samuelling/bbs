@@ -64,8 +64,7 @@ function storeKind(env) {
   const k = String(env.FILE_STORE || "kv").toLowerCase();
   return STORE_CAP_MB[k] ? k : "kv";
 }
-function storage(env) {
-  const kind = storeKind(env);
+function storage(env, kind = storeKind(env)) {
   if (kind === "r2") {
     if (!env.FILES) throw new BoardError("The file drive isn't connected (no R2 bucket).", 503);
     return {
@@ -82,12 +81,18 @@ function storage(env) {
     const url = key => base + "/" + key.split("/").map(encodeURIComponent).join("/");
     return {
       put: async (key, body, size, ctype) => {
-        const r = await fetch(url(key), { method: "PUT", body, headers: { ...auth, "content-type": ctype, "content-length": String(size) } });
+        let r;
+        try { r = await fetch(url(key), { method: "PUT", body, headers: { ...auth, "content-type": ctype, "content-length": String(size) } }); }
+        catch (e) { throw new BoardError(DRIVE_OFF, 503); }
+        if (r.status === 507) throw new BoardError("The board's hard drive is full. Tell the SysOp.", 507);
+        if (r.status >= 500) throw new BoardError(DRIVE_OFF, 503);
         if (!r.ok) throw new Error("file server PUT " + r.status);
       },
-      stream: async key => { const r = await fetch(url(key), { headers: auth }); return r.ok ? r.body : null; },
-      bytes: async key => { const r = await fetch(url(key), { headers: auth }); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; },
-      del: async key => { await fetch(url(key), { method: "DELETE", headers: auth }); },
+      // A missing file, or a drive that's asleep, comes back as null so the caller can try a back-up copy.
+      stream: async key => { try { const r = await fetch(url(key), { headers: auth }); return r.ok ? r.body : null; } catch { return null; } },
+      bytes: async key => { try { const r = await fetch(url(key), { headers: auth }); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; } catch { return null; } },
+      del: async key => { try { await fetch(url(key), { method: "DELETE", headers: auth }); } catch {} },
+      raw: (path, init = {}) => fetch(base + path, { ...init, headers: { ...auth, ...(init.headers || {}) } }),
     };
   }
   if (!env.FILES_KV) throw new BoardError("The file drive isn't connected (no KV namespace).", 503);
@@ -98,6 +103,93 @@ function storage(env) {
     del: key => env.FILES_KV.delete(key),
   };
 }
+const DRIVE_OFF = "The file drive is off-line (the SysOp's computer is napping). Try again later.";
+
+// Where a stored file's bytes come from, in order: the drive, then (with FILE_STORE "http") the old KV copy
+// of a file not moved over yet, then a linked file's original home. Returns a body stream, or null.
+async function openStored(env, f) {
+  const st = storage(env);
+  let body = f.r2_key ? await st.stream(f.r2_key) : null;
+  if (!body && f.r2_key && storeKind(env) === "http" && env.FILES_KV) body = await env.FILES_KV.get(f.r2_key, { type: "stream" });
+  if (!body && f.src_url) body = (await fetchHome(env, f.src_url)).body;
+  return body;
+}
+async function fetchHome(env, u, origin) {
+  // "asset:/files/X" is a file shipped with the board itself (public/files/).
+  if (u.startsWith("asset:")) return env.ASSETS.fetch(new Request(new URL(u.slice(6), origin || "https://board.local")));
+  try { return await fetch(u, { headers: { "user-agent": "MEGAzine-BBS" } }); }
+  catch { return new Response(null, { status: 502 }); }
+}
+async function delStored(env, key) {
+  await storage(env).del(key);
+  if (storeKind(env) === "http" && env.FILES_KV) await env.FILES_KV.delete(key);
+}
+
+// SysOp console {D}: the file drive on the SysOp's own computer. Status, then two one-way moves onto it:
+// "move" copies uploads still in Workers KV, "home" has the drive download each linked file from its home.
+// Both work in batches; the console calls them again until nothing is left.
+async function driveAdmin(req, env, body, user) {
+  requireSysop(user);
+  const db = env.DB, kind = storeKind(env), hasUrl = !!env.FILE_SERVER_URL;
+  const count = async where => (await db.prepare("SELECT COUNT(*) n, COALESCE(SUM(size),0) b FROM files WHERE " + where).first());
+  if (!body.op) {
+    let drive = null;
+    if (hasUrl) {
+      try {
+        const r = await storage(env, "http").raw("/_status");
+        drive = r.ok ? await r.json() : { ok: false, error: r.status === 401 ? "the token doesn't match (FILE_SERVER_TOKEN)" : "answered " + r.status };
+      } catch (e) { drive = { ok: false, error: "no answer" }; }
+    }
+    const [inKv, onDrive, linked, home] = await Promise.all([
+      count("r2_key IS NOT NULL AND on_drive = 0"),
+      count("r2_key IS NOT NULL AND on_drive = 1"),
+      count("ext_url IS NOT NULL"),
+      count("src_url IS NOT NULL"),
+    ]);
+    return { kind, hasUrl, host: hasUrl ? new URL(env.FILE_SERVER_URL).host : null, drive, inKv, onDrive, linked, home };
+  }
+  if (kind !== "http") throw new BoardError("Switch the board to the drive first (FILE_STORE \"http\" in wrangler.jsonc).");
+  const st = storage(env), errors = [];
+  if (body.op === "move") {
+    if (!env.FILES_KV) throw new BoardError("No KV namespace to move from.");
+    const rows = (await db.prepare("SELECT id, filename, size, r2_key, ctype FROM files WHERE r2_key IS NOT NULL AND on_drive = 0 ORDER BY id LIMIT 25").all()).results;
+    let moved = 0, bytes = 0;
+    for (const f of rows) {
+      if (bytes > 60 * 1048576) break;                    // keep each call well inside the Worker's memory
+      const b = await env.FILES_KV.get(f.r2_key, { type: "arrayBuffer" });
+      if (!b) { errors.push(f.filename + ": not in KV"); await db.prepare("UPDATE files SET on_drive = 1 WHERE id = ?").bind(f.id).run(); continue; }
+      try { await st.put(f.r2_key, b, b.byteLength, f.ctype); }
+      catch (e) { errors.push(f.filename + ": " + e.message); if (e instanceof BoardError) break; continue; }
+      await db.prepare("UPDATE files SET on_drive = 1 WHERE id = ?").bind(f.id).run();
+      moved++; bytes += b.byteLength;
+    }
+    // The KV copies stay put as a back-up; the board only reads them if the drive doesn't have a file.
+    return { moved, errors, left: (await count("r2_key IS NOT NULL AND on_drive = 0")).n };
+  }
+  if (body.op === "home") {
+    const origin = new URL(req.url).origin;
+    const rows = (await db.prepare("SELECT id, filename, ext_url FROM files WHERE ext_url IS NOT NULL ORDER BY id LIMIT 40").all()).results;
+    let done = 0, running = 0;
+    for (const f of rows) {
+      const key = "x/" + f.id + "/" + f.filename;
+      const url = f.ext_url.startsWith("asset:") ? origin + f.ext_url.slice(6) : f.ext_url;
+      let r;
+      try { r = await st.raw("/_fetch", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ key, url }) }); }
+      catch { throw new BoardError(DRIVE_OFF, 503); }
+      if (!r.ok) { errors.push(f.filename + ": drive said " + r.status); continue; }
+      const j = await r.json();
+      if (j.state !== "done") { running++; continue; }
+      await db.prepare("UPDATE files SET r2_key = ?, src_url = ext_url, ext_url = NULL, on_drive = 1, size = ? WHERE id = ?").bind(key, j.bytes, f.id).run();
+      done++;
+    }
+    let failed = {};
+    try { failed = (await (await st.raw("/_status")).json()).failed || {}; } catch {}
+    for (const [k, msg] of Object.entries(failed)) errors.push(k.split("/").pop() + ": " + msg);
+    return { done, running, errors, left: (await count("ext_url IS NOT NULL")).n };
+  }
+  throw new BoardError("Unknown drive command.");
+}
+
 async function diskUsed(env) {
   const r = await env.DB.prepare("SELECT COALESCE(SUM(size),0) b FROM files WHERE content IS NULL AND ext_url IS NULL").first();
   return r.b;
@@ -502,12 +594,13 @@ async function route(path, req, env) {
       if (f.content != null) bytes = new TextEncoder().encode(f.content);
       else if (f.ext_url) {
         // A linked file: fetch it from its home for the viewer (capped, same as stored files).
-        const r = await fetch(f.ext_url, { headers: { "user-agent": "MEGAzine-BBS" } });
+        const r = await fetchHome(env, f.ext_url);
         if (!r.ok) throw new BoardError("The file's home server didn't answer (" + r.status + "). Try again later.", 502);
         bytes = new Uint8Array(await r.arrayBuffer()).subarray(0, viewCap(f.filename));
       } else {
-        bytes = await storage(env).bytes(f.r2_key);
-        if (!bytes) throw new BoardError("File is missing from the drive.", 404);
+        const body = await openStored(env, f);
+        if (!body) throw new BoardError(storeKind(env) === "http" ? DRIVE_OFF : "File is missing from the drive.", 404);
+        bytes = new Uint8Array(await new Response(body).arrayBuffer()).subarray(0, viewCap(f.filename));
       }
       let bin = "";
       for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
@@ -678,7 +771,7 @@ async function route(path, req, env) {
       const f = await db.prepare("SELECT f.*, a.side FROM files f JOIN areas a ON a.id = f.area_id WHERE f.id = ? AND f.status = 'pending'").bind(+body.id).first();
       if (!f) throw new BoardError("Not in the queue.");
       if (body.action === "reject") {
-        if (f.r2_key) await storage(env).del(f.r2_key);
+        if (f.r2_key) await delStored(env, f.r2_key);
         await db.prepare("DELETE FROM files WHERE id = ?").bind(f.id).run();
         return json({ ok: true, rejected: true });
       }
@@ -702,7 +795,7 @@ async function route(path, req, env) {
       requireSysop(user);
       const f = await db.prepare("SELECT * FROM files WHERE id = ?").bind(+body.id).first();
       if (!f) throw new BoardError("No such file.");
-      if (f.r2_key) await storage(env).del(f.r2_key);
+      if (f.r2_key) await delStored(env, f.r2_key);
       await db.prepare("DELETE FROM files WHERE id = ?").bind(f.id).run();
       return json({ ok: true });
     }
@@ -799,6 +892,7 @@ async function route(path, req, env) {
       if (body.on !== undefined) await setConfig(env, "open_enrollment", body.on ? "1" : "0");
       return json({ on: (await config(env, "open_enrollment")) === "1" });
     }
+    case "sysop/drive": return json(await driveAdmin(req, env, body, user));
     case "sysop/notify": {
       requireSysop(user);
       if (body.op === "token") {
@@ -1147,9 +1241,10 @@ async function upload(req, env) {
     await pipe;
   } catch (e) {
     await db.prepare("DELETE FROM files WHERE id = ?").bind(row.id).run();
+    if (e instanceof BoardError) throw e;
     throw new BoardError("Transfer aborted. Line noise?", 400);
   }
-  await db.prepare("UPDATE files SET r2_key = ? WHERE id = ?").bind(key, row.id).run();
+  await db.prepare("UPDATE files SET r2_key = ?, on_drive = ? WHERE id = ?").bind(key, s.store === "http" ? 1 : 0, row.id).run();
   await logEvent(env, "upload", { user_id: user.id, node: line.node, modem: line.modem, value: size, ref: row.id });
   if (sysop) await db.prepare("UPDATE users SET ul_bytes = ul_bytes + ?, ul_files = ul_files + 1 WHERE id = ?").bind(size, user.id).run();
   if (!sysop) env.later(notifyQueue(env));
@@ -1180,16 +1275,14 @@ async function serveTicket(env, id, inline) {
   if (f.ext_url) {
     // A linked file: stream it from its official home through the board's own link.
     // "asset:/files/X" means a file shipped with the board itself (public/files/), not an outside site.
-    const r = f.ext_url.startsWith("asset:")
-      ? await env.ASSETS.fetch(new Request(new URL(f.ext_url.slice(6), "https://board.local")))
-      : await fetch(f.ext_url, { headers: { "user-agent": "MEGAzine-BBS" } });
+    const r = await fetchHome(env, f.ext_url);
     if (!r.ok || !r.body) return new Response("The file's home server didn't answer (" + r.status + "). Try again later.\n", { status: 502, headers: { "content-type": "text/plain", ...CORS } });
     const len = r.headers.get("content-length");
     if (len) headers["content-length"] = len;
     return new Response(r.body, { headers });
   }
-  const body = await storage(env).stream(f.r2_key);
-  if (!body) return new Response("File is missing from the drive.\n", { status: 404, headers: CORS });
+  const body = await openStored(env, f);
+  if (!body) return new Response((storeKind(env) === "http" ? DRIVE_OFF : "File is missing from the drive.") + "\n", { status: 503, headers: { "content-type": "text/plain", ...CORS } });
   headers["content-length"] = String(f.size);
   return new Response(body, { headers });
 }

@@ -199,7 +199,7 @@ Uploads go through validation like any file. Seeded with public-domain NASA phot
 from that address through its own `/dl/` link, so it looks like any other download and takes no
 storage. The Game Pack in the Games area (Tyrian 2000 via OpenTyrian, Freedoom + Woof!, One Must
 Fall 2097 via OpenOMF, for Windows and Mac) is linked to each project's official GitHub release.
-On a home file server, copy them in and clear `ext_url`.
+With the file drive (below), the SysOp console's {D} screen brings them home.
 
 **Music.** The Music area holds 45 classic tracker modules (MOD, S3M, XM, IT) from the '90s
 scene: Purple Motion and Skaven of Future Crew, Necros, Captain, Jester, Jogeir Liljedahl, Elwood
@@ -235,18 +235,26 @@ live there; Big Apple Sam's screen savers link to its GitHub release.
 uploads fail politely with "hard drive is full" instead of hitting a hidden limit.
 Callers see the free space at login.
 
-### Your own file server
+### The file drive (your own computer)
 
-With `FILE_STORE` set to `http`, the Worker talks to any server that does three
-things under `FILE_SERVER_URL`, each with `Authorization: Bearer <FILE_SERVER_TOKEN>`:
+`fileserver/` is a small file server for a Mac at home (`bbs_files.py`, standard-library
+Python), with an installer, a launchd service, and a Cloudflare Tunnel config. Setup, step by
+step, is in [fileserver/README.md](fileserver/README.md). With `FILE_STORE` set to `http`, the
+Worker sends every request to `FILE_SERVER_URL` with `Authorization: Bearer <FILE_SERVER_TOKEN>`:
 
-- `PUT /<key>` stores the request body
-- `GET /<key>` returns it
-- `DELETE /<key>` removes it
+- `PUT`, `GET`, `HEAD` and `DELETE` on `/<key>` store, send, check and remove a file.
+- `POST /_fetch {key, url}` has the drive download a linked file from its home.
+- `GET /_status` reports free space and downloads still running.
 
 Set `FILE_SERVER_TOKEN` as an encrypted secret in the Cloudflare dashboard
-(Worker → Settings → Variables and Secrets), never in this repo. A home machine can
-be exposed safely with a Cloudflare Tunnel, so no ports need opening on your router.
+(Worker → Settings → Variables and Secrets), never in this repo.
+
+SysOp console **{D} File drive** shows whether the drive is on-line and where every file lives.
+It moves the KV uploads over ({M}) and brings linked files home ({H}). A file that was brought home
+keeps its old address in `src_url`, and an upload keeps its KV copy. When the drive is off-line,
+downloads use those back-ups, and uploads get "the file drive is off-line". `on_drive` marks
+files whose bytes are on the drive. On `http`, `STORAGE_QUOTA_MB` "0" means no board-wide cap;
+the drive itself refuses files once its disk gets low.
 
 ## Settings
 

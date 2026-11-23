@@ -1885,9 +1885,10 @@ async function sysopConsole() {
       "|07   {L} Phone lines              |08" + LINES + " line" + (LINES > 1 ? "s" : "") + " installed\n" +
       "|07   {O} Notify me (Slack/Telegram) " + (nt.slackOn || nt.tgOn ? "|10on" : "|08off") + "\n" +
       "|07   {E} Open enrollment          " + (en.on ? "|10ON|08, new users skip validation" : "|08off, new users wait for you") + "\n" +
+      "|07   {D} File drive (your computer)\n" +
       "|07   {Q} Back\n\n" +
       "|08 Usage stats dashboard: |07" + ((API || location.origin) + "/sysop/").replace(/^https?:\/\//, "") + "\n\n|08Command: |07");
-    const k = await readKey("PNVAUSWLOEQ");
+    const k = await readKey("PNVAUSWLOEDQ");
     if (k === "Q") return;
     if (k === "P") await guard(() => answerPage(pg.rows));
     if (k === "N") await guard(newUsersAdmin);
@@ -1898,9 +1899,60 @@ async function sysopConsole() {
     if (k === "W") await guard(kickAdmin);
     if (k === "L") await guard(phoneLinesAdmin);
     if (k === "O") await guard(notifyAdmin);
+    if (k === "D") await guard(driveAdmin);
     if (k === "E") {
       const r = await api("sysop/enroll", { on: !en.on });
       await out("\n" + (r.on ? "|10Open enrollment is ON.|07 New callers get full access right away (you still get a ping)." : "|14Open enrollment is OFF.|07 New callers wait for your validation again.") + "\n");
+      await anyKey();
+    }
+  }
+}
+// The file drive: the board's files kept on the SysOp's own computer (fileserver/ in the repo).
+function MB(b) { b = b || 0; return b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GB" : Math.round(b / 1048576).toLocaleString("en-US") + " MB"; }
+async function driveAdmin() {
+  while (true) {
+    const r = await api("sysop/drive");
+    const on = r.kind === "http", up = r.drive && r.drive.ok;
+    cls();
+    await out("|14 File drive\n" + rule(6) +
+      wrap("|07Shared files can live on your own computer instead of Cloudflare: a small file server there, reached through a Cloudflare Tunnel. Setup is in |15fileserver/README.md|07 in the BBS repo.") + "\n\n" +
+      "|07 Board stores files in  " + (on ? "|10the drive" : "|14Cloudflare KV" + (r.hasUrl ? "|08 (switch FILE_STORE to \"http\" when the drive is up)" : "")) + "\n" +
+      "|07 Drive                  " + (!r.hasUrl ? "|08not set up (no FILE_SERVER_URL)" :
+        up ? "|10on-line|07 at " + esc(r.host) + "|08, " + MB(r.drive.free) + " free, " + r.drive.files + " files" + (r.drive.fetching ? ", " + r.drive.fetching + " downloading" : "")
+           : "|12off-line|07 at " + esc(r.host) + "|08 (" + esc(r.drive.error) + ")") + "\n\n" +
+      "|07 Uploads on the drive   |15" + r.onDrive.n + "|08  " + MB(r.onDrive.b) + "\n" +
+      "|07 Uploads still in KV    " + (r.inKv.n ? "|14" : "|15") + r.inKv.n + "|08  " + MB(r.inKv.b) + "\n" +
+      "|07 Linked from outside    " + (r.linked.n ? "|14" : "|15") + r.linked.n + "|08  " + MB(r.linked.b) + "\n" +
+      "|07 Brought home           |15" + r.home.n + "|08  " + MB(r.home.b) + "\n\n" +
+      (on && up ? (r.inKv.n ? "|07   {M} Move the KV uploads onto the drive\n" : "") +
+                  (r.linked.n ? "|07   {H} Bring the linked files home (the drive downloads them)\n" : "") : "") +
+      "|07   {R} Refresh   {Q} Back\n\n|08Command: |07");
+    const k = await readKey("RQ" + (on && up ? (r.inKv.n ? "M" : "") + (r.linked.n ? "H" : "") : ""));
+    if (k === "Q") return;
+    if (k === "M") {
+      await out("\n");
+      while (true) {
+        const m = await api("sysop/drive", { op: "move" });
+        await out("|08 moved " + m.moved + ", " + m.left + " to go\n");
+        for (const e of m.errors) await out("|12 " + esc(e) + "\n");
+        if (!m.left || (!m.moved && m.errors.length)) break;
+      }
+      await out("|10Done.|07 The KV copies stay as a back-up; the board reads them only if the drive is missing a file.\n");
+      await anyKey();
+    }
+    if (k === "H") {
+      await out("\n|08 The drive downloads each file from its home, a few at a time. Big ones take a while.\n");
+      let quiet = 0;
+      while (true) {
+        const h = await api("sysop/drive", { op: "home" });
+        await out("|08 home " + h.done + " more, " + h.running + " downloading, " + h.left + " left\n");
+        if (!h.left) break;
+        if (!h.done && !h.running) { for (const e of h.errors) await out("|12 " + esc(e) + "\n"); break; }
+        quiet = h.done ? 0 : quiet + 1;
+        if (quiet > 60) { await out("|14Still going. Come back to this screen later and press {H} again.\n"); break; }
+        await sleep(5000);
+      }
+      await out("|10Done for now.|07 Each file remembers where it came from, so if the drive is off-line the board fetches it from there.\n");
       await anyKey();
     }
   }

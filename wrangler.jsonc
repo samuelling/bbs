@@ -42,7 +42,8 @@
     "MAIN_RATIO": "5",
     "ELITE_RATIO": "3",
     "START_CREDIT_KB": "2048"
-    // For your own file server: FILE_STORE "http", FILE_SERVER_URL "https://files.example.com",
+    // For the file drive on your own computer (fileserver/README.md): FILE_STORE "http",
+    // FILE_SERVER_URL "https://files.example.com", STORAGE_QUOTA_MB "0", MAX_UPLOAD_MB up to "100",
     // and FILE_SERVER_TOKEN set as a secret in the Cloudflare dashboard (not here).
   },
   "observability": { "enabled": true }

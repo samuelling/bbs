@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- MEGAzine BBS file drive. install.sh fills in the paths and loads this. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.megazine.bbs-files</string>
+  <key>ProgramArguments</key>
+  <array><string>__PY__</string><string>__APP__/bbs_files.py</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>BBS_FILES_ROOT</key><string>__ROOT__</string></dict>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>__HOME__/Library/Logs/bbs-files.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/Library/Logs/bbs-files.log</string>
+</dict>
+</plist>

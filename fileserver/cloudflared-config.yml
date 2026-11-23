@@ -1,0 +1,8 @@
+# Cloudflare Tunnel for the MEGAzine BBS file drive. Copy to ~/.cloudflared/config.yml and fill in
+# the tunnel id (from `cloudflared tunnel create bbs-files`) and your hostname.
+tunnel: TUNNEL-ID
+credentials-file: /Users/YOU/.cloudflared/TUNNEL-ID.json
+ingress:
+  - hostname: files.example.com
+    service: http://127.0.0.1:8787
+  - service: http_status:404
