@@ -46,9 +46,17 @@ instead.
 
 ## 3. Open the tunnel
 
+The quick way:
+
 ```
 brew install cloudflared
 cloudflared tunnel login                      # a browser opens: pick the domain
+./tunnel.sh files.yourdomain.com              # creates the tunnel, its DNS record and config, starts it
+```
+
+`tunnel.sh` does the manual steps below for you. By hand:
+
+```
 cloudflared tunnel create bbs-files           # prints a tunnel ID
 cloudflared tunnel route dns bbs-files files.yourdomain.com
 ```
