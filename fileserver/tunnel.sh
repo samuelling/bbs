@@ -24,8 +24,30 @@ ingress:
   - service: http_status:404
 CONF
 
+# Run the tunnel as our own login service. (`cloudflared service install` starts cloudflared without
+# naming the tunnel, which newer versions refuse to run, so it loops printing "use cloudflared tunnel run".)
 cloudflared service uninstall >/dev/null 2>&1 || true
-cloudflared service install
+CF="$(command -v cloudflared)"
+PLIST="$HOME/Library/LaunchAgents/org.megazine.bbs-tunnel.plist"
+mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+cat > "$PLIST" <<PL
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>org.megazine.bbs-tunnel</string>
+  <key>ProgramArguments</key>
+  <array><string>$CF</string><string>tunnel</string><string>--config</string><string>$HOME/.cloudflared/config.yml</string><string>run</string><string>$NAME</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+  <key>StandardOutPath</key><string>$HOME/Library/Logs/bbs-tunnel.log</string>
+  <key>StandardErrorPath</key><string>$HOME/Library/Logs/bbs-tunnel.log</string>
+</dict>
+</plist>
+PL
+launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
+launchctl bootstrap "gui/$(id -u)" "$PLIST"
 echo "Waiting for the tunnel..."
 for i in $(seq 1 30); do
   if [ "$(curl -s -o /dev/null -w '%{http_code}' "https://$HOST/_status")" = "401" ]; then
@@ -34,4 +56,5 @@ for i in $(seq 1 30); do
   fi
   sleep 2
 done
+echo "Last lines of ~/Library/Logs/bbs-tunnel.log:"; tail -5 "$HOME/Library/Logs/bbs-tunnel.log" 2>/dev/null
 echo "The tunnel didn't answer yet. Give it a minute and try:  curl https://$HOST/_status   (want: no)"

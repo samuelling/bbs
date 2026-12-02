@@ -66,11 +66,10 @@ Copy `cloudflared-config.yml` to `~/.cloudflared/config.yml`, then fill in:
 - your Mac username, in the credentials path;
 - the hostname.
 
-Then start the tunnel for good:
-
-```
-cloudflared service install                   # no sudo: runs at login, like the file server
-```
+Then start the tunnel for good with a login service that runs `cloudflared tunnel run bbs-files`
+(`tunnel.sh` writes it as `~/Library/LaunchAgents/org.megazine.bbs-tunnel.plist`; log in
+`~/Library/Logs/bbs-tunnel.log`). Don't use `cloudflared service install`: it starts cloudflared without
+naming the tunnel, and newer versions just print "use cloudflared tunnel run" and quit.
 
 To check it, run this. A reply of `no` means the tunnel works, since you didn't send the token:
 
