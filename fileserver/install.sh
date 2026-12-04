@@ -36,7 +36,15 @@ launchctl bootout "gui/$(id -u)" "$PLIST" 2>/dev/null || true
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 sleep 1
 
-if curl -fsS -H "Authorization: Bearer $(cat "$CONF/token")" http://127.0.0.1:8787/_status >/dev/null; then
+# On another disk, macOS first asks whether python3 may use a removable volume, and the server's first look at the
+# disk waits on that answer: give it a while, then restart the server once so it starts fresh with the permission.
+ok=""
+for try in 1 2; do
+  if curl -fsS -m 60 -H "Authorization: Bearer $(cat "$CONF/token")" http://127.0.0.1:8787/_status >/dev/null; then ok=1; break; fi
+  [ "$try" = 1 ] && { echo "Waiting on the file drive. If macOS asks whether python3 can use files on a removable volume, click Allow."
+                      launchctl kickstart -k "gui/$(id -u)/org.megazine.bbs-files"; sleep 2; }
+done
+if [ -n "$ok" ]; then
   echo "File drive is running: $ROOT, on 127.0.0.1:8787 (log: ~/Library/Logs/bbs-files.log)"
 else
   echo "The file drive didn't answer. Look in ~/Library/Logs/bbs-files.log"; exit 1
