@@ -41,8 +41,8 @@ This script:
 - installs a background service that starts at login and restarts the server if it stops;
 - checks that the server answers, then copies the token to your clipboard.
 
-To store the files on another disk, run `BBS_FILES_ROOT=/Volumes/Big/BBSFiles ./install.sh`
-instead.
+To store the files on another disk from the start, run `BBS_FILES_ROOT=/Volumes/Big/BBSFiles ./install.sh`
+instead. To move them there later, see *Moving the files to another disk* below.
 
 ## 3. Open the tunnel
 
@@ -107,12 +107,32 @@ whether the drive is on-line, how much space is free, and where every file lives
 
 | What | Where |
 | --- | --- |
-| The files | `~/BBSFiles` (back it up with Time Machine like anything else) |
+| The files | `~/BBSFiles`, or `<disk>/BBSFiles` after a move (back it up like anything else) |
 | Log | `~/Library/Logs/bbs-files.log` |
 | Token | `~/.bbs-files/token` |
 | Restart the server | `launchctl kickstart -k gui/$(id -u)/org.megazine.bbs-files` |
-| Update the server after a `git pull` | `./install.sh` again (keeps the files and the token) |
+| Update the server after a `git pull` | `./install.sh` again (keeps the files, where they are, and the token) |
 | Stop it for good | `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/org.megazine.bbs-files.plist` |
+
+## Moving the files to another disk
+
+Plug the disk in, then:
+
+```
+cd ~/BBS/fileserver
+./move-to-disk.sh /Volumes/MEGA
+```
+
+It stops the file server, copies everything into `/Volumes/MEGA/BBSFiles`, checks that every file
+arrived at the same size, and starts the server again on the new folder. If the copy doesn't match,
+nothing is switched. The old folder becomes `~/BBSFiles-moved-<date>`; delete it yourself once the
+board looks right. While it copies, the board says the drive is off-line and serves its back-up copies.
+
+macOS may ask whether python3 can use files on a removable volume: click **Allow**.
+
+With the files on an external disk, the server checks that the disk is really there before every
+request. If it's unplugged, the board says the drive is off-line (and serves back-ups) instead of
+the server writing files onto the Mac's own disk. Plug it back in and it carries on, no restart needed.
 
 The server refuses new files once the disk gets below 20 GB free (`BBS_FILES_KEEP_FREE_GB`), and
 callers see "hard drive full".

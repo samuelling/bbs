@@ -54,6 +54,22 @@ def path_for(key):
     p = os.path.realpath(os.path.join(ROOT, *parts))
     return p if p.startswith(ROOT + os.sep) else None
 
+def volume_of(path):
+    """The external disk a path lives on (/Volumes/MEGA for /Volumes/MEGA/BBSFiles), or None for the Mac's own disk."""
+    parts = path.split(os.sep)
+    return os.sep.join(parts[:3]) if len(parts) > 2 and parts[1] == "Volumes" else None
+
+VOLUME = volume_of(ROOT)
+
+def drive_ready():
+    """Is the files folder really there? On an external disk that isn't plugged in, /Volumes/<name> is missing
+    or is just an empty folder on the Mac's own disk: never write there, or files would land on the wrong disk."""
+    if VOLUME and not os.path.ismount(VOLUME):
+        return False
+    return os.path.isdir(ROOT)
+
+NOT_MOUNTED = "the files disk isn't plugged in\n"
+
 def free_bytes():
     return shutil.disk_usage(ROOT).free
 
@@ -89,6 +105,7 @@ def fetch_job(key, url, dest):
                 n = r.headers.get("content-length")
                 n = int(n) if n and n.isdigit() else None
                 if n and n > MAX_FILE: raise ValueError("file is bigger than the drive takes")
+                if not drive_ready(): raise ValueError("the files disk isn't plugged in")
                 if free_bytes() - (n or 0) < KEEP_FREE: raise ValueError("drive is nearly full")
                 got = write_stream(dest, r.read, n)
             with FETCH_LOCK: FETCHES[key].update(state="done", bytes=got)
@@ -128,10 +145,16 @@ class Handler(BaseHTTPRequestHandler):
     def key(self):
         return unquote(urlparse(self.path).path)
 
+    def ready(self):
+        if drive_ready(): return True
+        self.close_connection = True
+        self.reply(503, NOT_MOUNTED)             # the board reads 5xx as "the drive is off-line" and falls back
+        return False
+
     def do_HEAD(self): self.do_GET()
 
     def do_GET(self):
-        if not self.authed(): return
+        if not self.authed() or not self.ready(): return
         k = self.key()
         if k == "/_status":
             with FETCH_LOCK:
@@ -152,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
         log("sent", k, size)
 
     def do_PUT(self):
-        if not self.authed(): return
+        if not self.authed() or not self.ready(): return
         k, p = self.key(), path_for(self.key())
         n = self.headers.get("content-length")
         if not p: return self.reply(400, "bad key\n")
@@ -169,7 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(201, "ok\n")
 
     def do_DELETE(self):
-        if not self.authed(): return
+        if not self.authed() or not self.ready(): return
         k, p = self.key(), path_for(self.key())
         if p and os.path.isfile(p):
             os.unlink(p)
@@ -180,7 +203,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(204)
 
     def do_POST(self):
-        if not self.authed(): return
+        if not self.authed() or not self.ready(): return
         if self.key() != "/_fetch": return self.reply(404, "no\n")
         n = int(self.headers.get("content-length") or 0)
         try:
@@ -204,7 +227,10 @@ class Server(ThreadingHTTPServer):
         log("dropped a connection:", sys.exc_info()[1])     # a caller hung up mid-transfer; no traceback
 
 def main():
-    os.makedirs(ROOT, exist_ok=True)
+    if not VOLUME:
+        os.makedirs(ROOT, exist_ok=True)         # on the Mac's own disk: make the folder if it's new
+    elif not drive_ready():
+        log("waiting: %s isn't plugged in (or has no %s folder); answering 'off-line' until it is" % (VOLUME, ROOT))
     srv = Server(("127.0.0.1", PORT), Handler)
     srv.daemon_threads = True
     log("MEGAzine BBS file drive: %s on 127.0.0.1:%d" % (ROOT, PORT))

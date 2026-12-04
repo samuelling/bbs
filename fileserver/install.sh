@@ -11,9 +11,16 @@ if [ -z "$PY" ] || ! "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 9))' 
 fi
 
 CONF="$HOME/.bbs-files"
-ROOT="${BBS_FILES_ROOT:-$HOME/BBSFiles}"
 APP="$HOME/Library/Application Support/MEGAzine BBS"
 PLIST="$HOME/Library/LaunchAgents/org.megazine.bbs-files.plist"
+# Keep the files where they already are (move-to-disk.sh may have put them on another disk), unless told otherwise.
+CUR="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:BBS_FILES_ROOT' "$PLIST" 2>/dev/null || true)"
+ROOT="${BBS_FILES_ROOT:-${CUR:-$HOME/BBSFiles}}"
+# Files on an external disk: it must be plugged in now, or mkdir would quietly make the folder on the Mac's own disk.
+case "$ROOT" in /Volumes/*)
+  VOL="/Volumes/$(echo "${ROOT#/Volumes/}" | cut -d/ -f1)"
+  if ! mount | grep -q " on $VOL ("; then echo "$VOL isn't plugged in. Plug it in, then run this again."; exit 1; fi ;;
+esac
 mkdir -p "$CONF" "$ROOT" "$APP" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 chmod 700 "$CONF"
 
